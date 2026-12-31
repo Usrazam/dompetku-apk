@@ -2,6 +2,7 @@ package id.my.pottahfinance.dompetku
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -10,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -21,11 +23,15 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val APP_URL = "https://pottahfinance.my.id/"
+        private const val UPDATE_API_URL = "https://api.github.com/repos/Usrazam/dompetku-apk/releases/latest"
         private const val EXIT_WINDOW_MS = 2500L
     }
 
@@ -33,7 +39,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var exitPill: TextView
     private val uiHandler = Handler(Looper.getMainLooper())
     private var lastBackAt: Long = 0L
+    @Volatile
+    private var appCanGoBack: Boolean = false
+    private var updateChecked: Boolean = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    private inner class AndroidBridge {
+        @JavascriptInterface
+        fun setCanGoBack(canBack: Boolean) {
+            appCanGoBack = canBack
+            if (canBack) {
+                lastBackAt = 0L
+            }
+        }
+    }
 
     private val hidePillRunnable = Runnable {
         exitPill.animate()
@@ -87,6 +106,11 @@ class MainActivity : AppCompatActivity() {
         } else {
             webView.loadUrl(APP_URL)
         }
+
+        if (!updateChecked) {
+            updateChecked = true
+            uiHandler.postDelayed({ checkForApkUpdate() }, 2500L)
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -109,6 +133,8 @@ class MainActivity : AppCompatActivity() {
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         // Hilangkan penanda "; wv" agar Google Apps Script & Google Drive berjalan mulus
         settings.userAgentString = settings.userAgentString.replace("; wv", "")
+
+        webView.addJavascriptInterface(AndroidBridge(), "DompetKuAndroid")
 
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
@@ -160,6 +186,11 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackPress() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (appCanGoBack && webView.canGoBack()) {
+                    lastBackAt = 0L
+                    webView.goBack()
+                    return
+                }
                 val now = System.currentTimeMillis()
                 if (lastBackAt > 0L && (now - lastBackAt) < EXIT_WINDOW_MS) {
                     uiHandler.removeCallbacks(hidePillRunnable)
@@ -184,6 +215,78 @@ class MainActivity : AppCompatActivity() {
             .setDuration(180L)
             .start()
         uiHandler.postDelayed(hidePillRunnable, EXIT_WINDOW_MS - 100L)
+    }
+
+    private fun checkForApkUpdate() {
+        Thread {
+            try {
+                val currentVer = packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0"
+                val conn = (URL(UPDATE_API_URL).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "DompetKu-Android")
+                }
+                if (conn.responseCode != 200) {
+                    conn.disconnect()
+                    return@Thread
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+
+                val json = JSONObject(body)
+                val latestTag = json.optString("tag_name", "").trim()
+                val latestVer = latestTag.removePrefix("v").removePrefix("V")
+                if (latestVer.isEmpty() || !isNewerVersion(latestVer, currentVer)) return@Thread
+
+                var apkUrl = json.optString("html_url", "")
+                val assets = json.optJSONArray("assets")
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(i) ?: continue
+                        val name = asset.optString("name", "")
+                        if (name.endsWith(".apk", ignoreCase = true)) {
+                            val dl = asset.optString("browser_download_url", "")
+                            if (dl.isNotEmpty()) {
+                                apkUrl = dl
+                                break
+                            }
+                        }
+                    }
+                }
+                if (apkUrl.isEmpty()) return@Thread
+
+                uiHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    AlertDialog.Builder(this)
+                        .setTitle("Update DompetKu Tersedia")
+                        .setMessage("Versi baru v$latestVer sudah tersedia (terpasang v$currentVer). Unduh dan pasang sekarang?")
+                        .setPositiveButton("Update Sekarang") { _, _ ->
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)))
+                            } catch (_: Exception) {}
+                        }
+                        .setNegativeButton("Nanti", null)
+                        .show()
+                }
+            } catch (_: Exception) {
+                // Abaikan diam-diam jika offline / gagal cek update
+            }
+        }.start()
+    }
+
+    private fun isNewerVersion(latest: String, current: String): Boolean {
+        val lParts = latest.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val cParts = current.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val maxLen = maxOf(lParts.size, cParts.size)
+        for (i in 0 until maxLen) {
+            val l = if (i < lParts.size) lParts[i] else 0
+            val c = if (i < cParts.size) cParts[i] else 0
+            if (l > c) return true
+            if (l < c) return false
+        }
+        return false
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
