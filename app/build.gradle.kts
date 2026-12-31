@@ -11,8 +11,8 @@ android {
         applicationId = "id.my.pottahfinance.dompetku"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
     }
 
     signingConfigs {
@@ -20,9 +20,9 @@ android {
             val ks = rootProject.file("dompetku-release.jks")
             if (ks.exists()) {
                 storeFile = ks
-                storePassword = System.getenv("DK_KS_PASS") ?: "dompetku2026"
+                storePassword = System.getenv("DK_KS_PASS").takeUnless { it.isNullOrBlank() } ?: "dompetku2026"
                 keyAlias = "dompetku"
-                keyPassword = System.getenv("DK_KS_PASS") ?: "dompetku2026"
+                keyPassword = System.getenv("DK_KS_PASS").takeUnless { it.isNullOrBlank() } ?: "dompetku2026"
             }
         }
     }
