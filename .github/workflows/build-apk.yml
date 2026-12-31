@@ -36,15 +36,15 @@ jobs:
       - name: Prepare signing keystore
         env:
           DK_KEYSTORE_B64: ${{ secrets.DK_KEYSTORE_B64 }}
-          DK_KS_PASS: ${{ secrets.DK_KS_PASS }}
+          DK_KS_PASS: ${{ secrets.DK_KS_PASS || 'dompetku2026' }}
         run: |
           if [ -n "$DK_KEYSTORE_B64" ]; then
             echo "$DK_KEYSTORE_B64" | base64 -d > dompetku-release.jks
           else
             keytool -genkeypair -v \
               -keystore dompetku-release.jks \
-              -storepass "${DK_KS_PASS:-dompetku2026}" \
-              -keypass "${DK_KS_PASS:-dompetku2026}" \
+              -storepass "$DK_KS_PASS" \
+              -keypass "$DK_KS_PASS" \
               -alias dompetku \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=DompetKu, OU=Personal, O=DompetKu, L=Tangerang, S=Banten, C=ID"
@@ -52,7 +52,7 @@ jobs:
 
       - name: Build Release APK
         env:
-          DK_KS_PASS: ${{ secrets.DK_KS_PASS }}
+          DK_KS_PASS: ${{ secrets.DK_KS_PASS || 'dompetku2026' }}
         run: gradle assembleRelease --no-daemon
 
       - name: Rename APK
