@@ -1,5 +1,6 @@
 package id.my.pottahfinance.dompetku
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
@@ -38,13 +39,22 @@ class MainActivity : AppCompatActivity() {
         private const val LAND_HOME_COOLDOWN_MS = 450L
         private const val BRIDGE_JS = """
             (function(){
-              if (window.__dkApkBridgeV13) return;
-              window.__dkApkBridgeV13 = true;
+              if (window.__dkApkBridgeV14) return;
+              window.__dkApkBridgeV14 = true;
               window.addEventListener('message', function(e) {
                 var d = e && e.data;
-                if (!d || typeof d !== 'object') return;
-                if (d.dompetku === 'nav-state' && window.DompetKuAndroid) {
+                if (!d || typeof d !== 'object' || !window.DompetKuAndroid) return;
+                if (d.dompetku === 'nav-state') {
                   try { window.DompetKuAndroid.setCanGoBack(!!d.canGoBack); } catch (_) {}
+                } else if (d.dompetku === 'sys-bars' && window.DompetKuAndroid.setSystemBars) {
+                  try {
+                    window.DompetKuAndroid.setSystemBars(
+                      String(d.statusColor || '#0B283E'),
+                      String(d.navColor || '#0B283E'),
+                      !!d.lightStatus,
+                      !!d.lightNav
+                    );
+                  } catch (_) {}
                 }
               });
             })();
@@ -63,6 +73,8 @@ class MainActivity : AppCompatActivity() {
     private var landedHomeAt: Long = 0L
     private var updateChecked: Boolean = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var statusAnimator: ValueAnimator? = null
+    private var navAnimator: ValueAnimator? = null
 
     private inner class AndroidBridge {
         @JavascriptInterface
@@ -74,11 +86,52 @@ class MainActivity : AppCompatActivity() {
             if (canBack) {
                 lastBackAt = 0L
             } else if (wasBack) {
-                // Baru saja mendarat di Beranda setelah menutup popup/tab:
-                // reset timer keluar agar spam Back tidak langsung keluar aplikasi.
                 lastBackAt = 0L
                 landedHomeAt = now
             }
+        }
+
+        @JavascriptInterface
+        fun setSystemBars(statusHex: String, navHex: String, lightStatus: Boolean, lightNav: Boolean) {
+            uiHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                try {
+                    val targetStatus = Color.parseColor(statusHex)
+                    val targetNav = Color.parseColor(navHex)
+                    animateStatusBarColor(targetStatus)
+                    animateNavBarColor(targetNav)
+                    WindowInsetsControllerCompat(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = lightStatus
+                        isAppearanceLightNavigationBars = lightNav
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun animateStatusBarColor(targetColor: Int) {
+        val current = window.statusBarColor
+        if (current == targetColor) return
+        statusAnimator?.cancel()
+        statusAnimator = ValueAnimator.ofArgb(current, targetColor).apply {
+            duration = 200L
+            addUpdateListener { anim ->
+                window.statusBarColor = anim.animatedValue as Int
+            }
+            start()
+        }
+    }
+
+    private fun animateNavBarColor(targetColor: Int) {
+        val current = window.navigationBarColor
+        if (current == targetColor) return
+        navAnimator?.cancel()
+        navAnimator = ValueAnimator.ofArgb(current, targetColor).apply {
+            duration = 200L
+            addUpdateListener { anim ->
+                window.navigationBarColor = anim.animatedValue as Int
+            }
+            start()
         }
     }
 
@@ -172,7 +225,6 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                // Tanam langsung listener nav-state di halaman induk (tidak bergantung cache SW)
                 view?.evaluateJavascript(BRIDGE_JS.trimIndent(), null)
             }
 
@@ -231,7 +283,6 @@ class MainActivity : AppCompatActivity() {
                     webView.dispatchKeyEvent(
                         KeyEvent(downTime, downTime + 10L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE, 0)
                     )
-                    // Fallback otomatis jika fokus iframe belum menangkap Escape
                     uiHandler.postDelayed({
                         if (appCanGoBack && lastNavSignalAt == beforeTs && webView.canGoBack()) {
                             webView.goBack()
@@ -240,7 +291,6 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 val now = System.currentTimeMillis()
-                // Jika baru saja mendarat di Beranda dari spam Back, abaikan pantulan < 450ms
                 if (landedHomeAt > 0L && (now - landedHomeAt) < LAND_HOME_COOLDOWN_MS) {
                     return
                 }
@@ -347,6 +397,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        statusAnimator?.cancel()
+        navAnimator?.cancel()
         uiHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
