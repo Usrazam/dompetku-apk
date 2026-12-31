@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
 import android.webkit.CookieManager
@@ -34,6 +35,20 @@ class MainActivity : AppCompatActivity() {
         private const val APP_URL = "https://pottahfinance.my.id/"
         private const val UPDATE_API_URL = "https://api.github.com/repos/Usrazam/dompetku-apk/releases/latest"
         private const val EXIT_WINDOW_MS = 2500L
+        private const val LAND_HOME_COOLDOWN_MS = 450L
+        private const val BRIDGE_JS = """
+            (function(){
+              if (window.__dkApkBridgeV13) return;
+              window.__dkApkBridgeV13 = true;
+              window.addEventListener('message', function(e) {
+                var d = e && e.data;
+                if (!d || typeof d !== 'object') return;
+                if (d.dompetku === 'nav-state' && window.DompetKuAndroid) {
+                  try { window.DompetKuAndroid.setCanGoBack(!!d.canGoBack); } catch (_) {}
+                }
+              });
+            })();
+        """
     }
 
     private lateinit var webView: WebView
@@ -42,15 +57,27 @@ class MainActivity : AppCompatActivity() {
     private var lastBackAt: Long = 0L
     @Volatile
     private var appCanGoBack: Boolean = false
+    @Volatile
+    private var lastNavSignalAt: Long = 0L
+    @Volatile
+    private var landedHomeAt: Long = 0L
     private var updateChecked: Boolean = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     private inner class AndroidBridge {
         @JavascriptInterface
         fun setCanGoBack(canBack: Boolean) {
+            val now = System.currentTimeMillis()
+            val wasBack = appCanGoBack
             appCanGoBack = canBack
+            lastNavSignalAt = now
             if (canBack) {
                 lastBackAt = 0L
+            } else if (wasBack) {
+                // Baru saja mendarat di Beranda setelah menutup popup/tab:
+                // reset timer keluar agar spam Back tidak langsung keluar aplikasi.
+                lastBackAt = 0L
+                landedHomeAt = now
             }
         }
     }
@@ -143,6 +170,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                // Tanam langsung listener nav-state di halaman induk (tidak bergantung cache SW)
+                view?.evaluateJavascript(BRIDGE_JS.trimIndent(), null)
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return false
                 val host = request.url?.host?.lowercase() ?: ""
@@ -189,12 +222,28 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (appCanGoBack) {
                     lastBackAt = 0L
+                    val beforeTs = lastNavSignalAt
+                    val downTime = SystemClock.uptimeMillis()
                     webView.requestFocus()
-                    webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE))
-                    webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE))
+                    webView.dispatchKeyEvent(
+                        KeyEvent(downTime, downTime, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE, 0)
+                    )
+                    webView.dispatchKeyEvent(
+                        KeyEvent(downTime, downTime + 10L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE, 0)
+                    )
+                    // Fallback otomatis jika fokus iframe belum menangkap Escape
+                    uiHandler.postDelayed({
+                        if (appCanGoBack && lastNavSignalAt == beforeTs && webView.canGoBack()) {
+                            webView.goBack()
+                        }
+                    }, 150L)
                     return
                 }
                 val now = System.currentTimeMillis()
+                // Jika baru saja mendarat di Beranda dari spam Back, abaikan pantulan < 450ms
+                if (landedHomeAt > 0L && (now - landedHomeAt) < LAND_HOME_COOLDOWN_MS) {
+                    return
+                }
                 if (lastBackAt > 0L && (now - lastBackAt) < EXIT_WINDOW_MS) {
                     uiHandler.removeCallbacks(hidePillRunnable)
                     finish()
